@@ -21,3 +21,8 @@ codegen-units = 1
 panic = "abort"
 # Remove debug symbols from the final executable to reduce file size on disk
 strip = "symbols"
+# Disable OpenMP (removes runtime dependency on libgomp) and embed libstdc++ statically
+# WHY: Maximizes portability of the single executable on Linux hosts (Constraint C4).
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = [
+    "static-stdcxx",
+] }

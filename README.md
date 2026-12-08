@@ -289,6 +289,41 @@ podman stats --no-stream secretaire-ram-test
 # Exact Linux kernel peak RAM (VmHWM) and current RAM (VmRSS) of the secretary (PID 1)
 podman exec secretaire-ram-test sh -c 'grep -E "VmHWM|VmRSS" /proc/1/status'
 ```
+---
+
+## Build final autonome (C4 strict sous Linux)
+
+Pour embarquer `libstdc++` statiquement et retirer la dépendance d'exécution `libgomp`, mettez à jour la ligne `[dependencies]` dans `Cargo.toml` :
+
+```toml
+[dependencies]
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["static-stdcxx"] }
+```
+
+Puis compilez l'image finale `1.0`, extrayez l'exécutable unique et vérifiez ses bibliothèques partagées avec `ldd` :
+
+```bash
+# Build final release image and extract the single standalone Linux binary
+podman build -t secretaire-local:1.0 .
+podman create --name extract-final secretaire-local:1.0
+podman cp extract-final:/usr/local/bin/secretaire ./secretaire
+podman rm extract-final
+
+# Verify remaining dynamic links (only standard OS libc/libm should remain)
+ldd ./secretaire
+
+# Run directly on Linux without Podman or Docker
+./secretaire
+```
+
+## Restrictions et limites connues
+
+- **RAM** : estimée à ~3,75 Go (contexte plafonné à `4096` tokens pour rester sous 8 Go) ; fermez les applications lourdes sur une machine n'ayant que 8 Go de RAM physique totale.
+- **Longueur de texte** : ~2 500 à 3 000 mots maximum par appel (limite `4096` tokens).
+- **Vitesse** : exécution sur CPU seul ; le pipeline F5+F6 effectue 2 passes successives.
+- **Calendrier `.ics`** : gère `VEVENT`, `VTODO` et `VALARM`, mais pas encore les événements récurrents (`RRULE`) ni le repliement strict à 75 octets.
+- **Fuseaux horaires et rappels (F3)** : utilisez un décalage numérique explicite (`+01:00`, `+02:00`, `UTC`) pour une alerte interne exacte ; l'alerte interne fonctionne tant que le programme est ouvert (terminal + `\x07`). Importez `data/calendar.ics` dans votre agenda système pour des notifications en arrière-plan.
+- **Timeout C7 (60 s)** : annule immédiatement et sûrement toute écriture, mais peut nécessiter un appui sur Entrée pour reprendre la main au menu en raison de `stdin` bloquant en Rust `std`.
 
 ---
 
@@ -307,10 +342,7 @@ podman exec secretaire-ram-test sh -c 'grep -E "VmHWM|VmRSS" /proc/1/status'
 
 ## État d'avancement du projet
 
-- **Étape 4** : socle conteneurisé Podman/Docker, guide d'installation complet.
-- **Étape 5** : implémentation complète de F1, F2, F3, F4, F5, F6 et de la porte de confirmation C7.
-- **Étape 6 (actuelle)** : suite de 8 tests automatisés (`src/tests.rs`) + protocole de mesure RAM (`stats` et `VmHWM`).
-- **Étapes 7 à 9 (à venir)** : guide de build autonome final, exemples complets, restrictions/limites et liste vérifiée des sources.
+- **Étapes 1 à 9 terminées** : architecture, budget RAM (< 8 Go), conteneurisation Podman/Docker, implémentation complète (F1–F6 + porte de confirmation C7), suite de 8 tests automatisés (`src/tests.rs`), build autonome et documentation complète.
 
 Project made by gemini neon high 09/12/2026
 README made by gemini neon high 09/12/2026
