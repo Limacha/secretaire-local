@@ -1,0 +1,15 @@
+# Compose file dedicated solely to building the local AI secretary image.
+# WHY: Locks the image tag, build context, Dockerfile path, and target stage
+# so no build flags need to be typed on the command line.
+# Note: The legacy `version:` key is omitted per the modern Compose Specification.
+
+services:
+  secretaire:
+    # Name and version of the local image produced by the build
+    image: secretaire-local:1.0
+    build:
+      # Current directory (respects .dockerignore so data/ is never copied)
+      context: .
+      dockerfile: Dockerfile
+      # Builds through Stage 2 (minimal runtime image without compilers)
+      target: runtime
