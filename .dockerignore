@@ -1,0 +1,9 @@
+# Exclude large runtime data and personal files from the build context
+# WHY: The model (~2.6 GB) and user calendar/logs must NEVER be baked into the image;
+# they are mounted at runtime, and excluding them makes builds much faster and safer.
+data/
+
+# Exclude local Rust build artifacts and version control metadata
+# WHY: Host-compiled binaries may target another OS/CPU and waste gigabytes of copy time.
+target/
+.git/

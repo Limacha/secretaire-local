@@ -1,0 +1,23 @@
+# Package metadata for the local AI secretary
+# WHY: Edition 2021 guarantees broad compatibility across stable Rust 1.x toolchains.
+[package]
+name = "secretaire-local"
+version = "0.0.1"
+edition = "2021"
+
+# Single direct dependency (Constraint C3)
+# WHY: llama-cpp-2 embeds llama.cpp at compile time so the final binary needs no external
+# LLM server at runtime. All calendar, email, reminder, and audit logic uses Rust std only.
+[dependencies]
+llama-cpp-2 = "0.1.161"
+
+# Release profile optimizations for the final self-contained binary
+[profile.release]
+# Maximum speed optimization for CPU inference orchestration and text parsing
+opt-level = 3
+# Compile all crate code in a single unit so LLVM can inline across module boundaries
+codegen-units = 1
+# Abort immediately on unrecoverable panic instead of carrying stack-unwinding tables
+panic = "abort"
+# Remove debug symbols from the final executable to reduce file size on disk
+strip = "symbols"
