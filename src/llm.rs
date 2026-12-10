@@ -1,10 +1,9 @@
 /*!
- * Local offline language model engine backed by `llama-cpp-2`.
+ * Local offline language model engine backed by `llama-cpp-2` (v0.1.161).
  *
  * WHY THIS EXISTS:
  * Isolating all `llama-cpp-2` calls behind a small `TextEngine` trait keeps the
- * rest of the application completely independent of the inference backend. If you
- * ever swap `llama-cpp-2` for `candle-core`, only this file needs to change.
+ * rest of the application completely independent of the inference backend.
  */
 
 use std::num::NonZeroU32;
@@ -14,8 +13,9 @@ use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
-use llama_cpp_2::model::{AddBos, LlamaModel, Special};
+use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::LlamaToken;
 
 /**
  * Maximum context length (prompt + generated answer) in tokens.
@@ -69,7 +69,7 @@ impl LlamaEngine {
                 )
             })?;
 
-        /* Use at most 4 physical/logical threads or available parallelism to avoid thrashing. */
+        /* Cap thread count to avoid CPU cache contention on high-core machines. */
         let detected_threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
@@ -86,7 +86,7 @@ impl LlamaEngine {
      * Formats system and user instructions using the Qwen3 ChatML template.
      *
      * WHY: Closing an empty `<think></think>` block instructs Qwen3 to answer directly
-     * in French without wasting hundreds of tokens on internal monologue.
+     * in French without wasting tokens on internal monologue.
      */
     fn build_chatml_prompt(system_prompt: &str, user_prompt: &str) -> String {
         format!(
@@ -100,8 +100,9 @@ impl TextEngine for LlamaEngine {
     /**
      * Runs local CPU inference to generate up to `max_tokens` tokens of French text.
      *
-     * WHY: Uses explicit `while` loops with error flags (no `return` or `?` inside loops)
-     * to satisfy strict code quality rules while cleanly stopping on EOG (End-Of-Generation).
+     * WHY: Collects generated `LlamaToken` IDs into a pre-allocated buffer and runs
+     * `vocab.detokenize` once at the end so multi-byte French UTF-8 characters split
+     * across two subword tokens never fail decoding.
      */
     fn generate(
         &mut self,
@@ -109,11 +110,11 @@ impl TextEngine for LlamaEngine {
         user_prompt: &str,
         max_tokens: usize,
     ) -> Result<String, String> {
+        let vocab = self.model.vocab();
         let prompt = Self::build_chatml_prompt(system_prompt, user_prompt);
-        let prompt_tokens = self
-            .model
-            .str_to_token(&prompt, AddBos::Always)
-            .map_err(|err| format!("Echec decoupage en tokens : {}", err))?;
+
+        /* add_special=true adds BOS if configured; parse_special=true recognizes ChatML tags. */
+        let prompt_tokens: Vec<LlamaToken> = vocab.tokenize(prompt.as_bytes(), true, true);
 
         let max_prompt_len = (MAX_CONTEXT_TOKENS as usize).saturating_sub(max_tokens + 16);
         if prompt_tokens.len() > max_prompt_len {
@@ -154,43 +155,33 @@ impl TextEngine for LlamaEngine {
             .decode(&mut batch)
             .map_err(|err| format!("Echec evaluation initiale du prompt : {}", err))?;
 
-        /* Low-temperature sampler favors accurate spelling and faithful summaries over randomness. */
+        /* Low temperature favors accurate French spelling and faithful summaries. */
         let mut sampler = LlamaSampler::chain_simple([
             LlamaSampler::temp(0.2),
             LlamaSampler::top_p(0.9, 1),
             LlamaSampler::dist(42),
         ]);
 
-        let mut output = String::with_capacity(max_tokens * 4);
+        let mut generated_tokens: Vec<LlamaToken> = Vec::with_capacity(max_tokens);
         let mut current_pos: i32 = prompt_tokens.len() as i32;
-        let mut generated_count: usize = 0;
         let mut stop_generation = false;
         let mut gen_error: Option<String> = None;
 
-        while generated_count < max_tokens && !stop_generation && gen_error.is_none() {
+        while generated_tokens.len() < max_tokens && !stop_generation && gen_error.is_none() {
             let next_token = sampler.sample(&context, batch.n_tokens() - 1);
             sampler.accept(next_token);
 
-            if self.model.is_eog_token(next_token) {
+            if vocab.is_eog(next_token) {
                 stop_generation = true;
             } else {
-                match self.model.token_to_str(next_token, Special::Tokenize) {
-                    Ok(piece) => output.push_str(&piece),
-                    Err(err) => {
-                        gen_error = Some(format!("Erreur decodage UTF-8 du token : {}", err));
-                    }
-                }
-
-                if gen_error.is_none() {
-                    batch.clear();
-                    if let Err(err) = batch.add(next_token, current_pos, &[0], true) {
-                        gen_error = Some(format!("Erreur batch generation : {}", err));
-                    } else if let Err(err) = context.decode(&mut batch) {
-                        gen_error = Some(format!("Erreur inference token suivant : {}", err));
-                    } else {
-                        current_pos += 1;
-                        generated_count += 1;
-                    }
+                generated_tokens.push(next_token);
+                batch.clear();
+                if let Err(err) = batch.add(next_token, current_pos, &[0], true) {
+                    gen_error = Some(format!("Erreur batch generation : {}", err));
+                } else if let Err(err) = context.decode(&mut batch) {
+                    gen_error = Some(format!("Erreur inference token suivant : {}", err));
+                } else {
+                    current_pos += 1;
                 }
             }
         }
@@ -199,6 +190,9 @@ impl TextEngine for LlamaEngine {
             return Err(err);
         }
 
-        Ok(output.trim().to_string())
+        /* remove_special=true strips EOS tokens; unparse_special=false hides control tags. */
+        let output_bytes = vocab.detokenize(&generated_tokens, true, false);
+        let text = String::from_utf8_lossy(&output_bytes);
+        Ok(text.trim().to_string())
     }
 }
