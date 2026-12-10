@@ -1,7 +1,7 @@
 # Package metadata for the local AI secretary
 # WHY: Edition 2021 guarantees broad compatibility across stable Rust 1.x toolchains.
 [package]
-name = "secretaire-local"
+name = "secretaire"
 version = "0.0.1"
 edition = "2021"
 
@@ -9,7 +9,11 @@ edition = "2021"
 # WHY: llama-cpp-2 embeds llama.cpp at compile time so the final binary needs no external
 # LLM server at runtime. All calendar, email, reminder, and audit logic uses Rust std only.
 [dependencies]
-llama-cpp-2 = "0.1.161"
+# Disable OpenMP (removes runtime dependency on libgomp) and embed libstdc++ statically
+# WHY: Maximizes portability of the single executable on Linux hosts (Constraint C4).
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = [
+    "static-stdcxx",
+] }
 
 # Release profile optimizations for the final self-contained binary
 [profile.release]
@@ -21,8 +25,3 @@ codegen-units = 1
 panic = "abort"
 # Remove debug symbols from the final executable to reduce file size on disk
 strip = "symbols"
-# Disable OpenMP (removes runtime dependency on libgomp) and embed libstdc++ statically
-# WHY: Maximizes portability of the single executable on Linux hosts (Constraint C4).
-llama-cpp-2 = { version = "0.1.161", default-features = false, features = [
-    "static-stdcxx",
-] }

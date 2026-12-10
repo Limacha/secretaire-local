@@ -323,7 +323,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "secretaire-local"
+name = "secretaire"
 version = "0.0.1"
 dependencies = [
  "llama-cpp-2",
