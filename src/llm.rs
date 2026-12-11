@@ -2,10 +2,12 @@
  * Local offline language model engine backed by `llama-cpp-2` (v0.1.161).
  *
  * WHY THIS EXISTS:
- * Isolating all `llama-cpp-2` calls behind a small `TextEngine` trait keeps the
- * rest of the application completely independent of the inference backend.
+ * Isolates `llama-cpp-2` behind `TextEngine`, streams generated French words
+ * progressively to the terminal for immediate feedback, and caps context/threads
+ * for fast CPU responsiveness inside virtual machines.
  */
 
+use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
 
@@ -40,10 +42,6 @@ pub trait TextEngine {
 
 /**
  * Wraps the initialized llama.cpp backend and the loaded GGUF model in memory.
- *
- * WHY: The model weights (~2.6 GB) are loaded ONCE and reused across all requests,
- * while a fresh context is created per prompt so previous unrelated texts never leak
- * into a new email or summary.
  */
 pub struct LlamaEngine {
     backend: LlamaBackend,
@@ -60,8 +58,8 @@ impl LlamaEngine {
             .map_err(|err| format!("Echec initialisation moteur llama.cpp : {}", err))?;
 
         let model_params = LlamaModelParams::default();
-        let model =
-            LlamaModel::load_from_file(&backend, model_path, &model_params).map_err(|err| {
+        let model = LlamaModel::load_from_file(&backend, model_path, &model_params)
+            .map_err(|err| {
                 format!(
                     "Echec chargement du modele '{}' : {}",
                     model_path.display(),
@@ -85,8 +83,8 @@ impl LlamaEngine {
     /**
      * Formats system and user instructions using the Qwen3 ChatML template.
      *
-     * WHY: Closing an empty `<think></think>` block instructs Qwen3 to answer directly
-     * in French without wasting tokens on internal monologue.
+     * WHY: Closing an empty `<think></think>` block disables hidden reasoning tokens
+     * so the first generated token is immediately part of the French answer.
      */
     fn build_chatml_prompt(system_prompt: &str, user_prompt: &str) -> String {
         format!(
@@ -98,11 +96,10 @@ impl LlamaEngine {
 
 impl TextEngine for LlamaEngine {
     /**
-     * Runs local CPU inference to generate up to `max_tokens` tokens of French text.
+     * Runs local CPU inference and streams newly decoded French characters progressively.
      *
-     * WHY: Collects generated `LlamaToken` IDs into a pre-allocated buffer and runs
-     * `vocab.detokenize` once at the end so multi-byte French UTF-8 characters split
-     * across two subword tokens never fail decoding.
+     * WHY: Strips any trailing Unicode replacement character (`\u{FFFD}`) during partial
+     * detokenization so multi-byte French accents (`e`, `a`, `c`) never print garbled glyphs.
      */
     fn generate(
         &mut self,
@@ -112,8 +109,6 @@ impl TextEngine for LlamaEngine {
     ) -> Result<String, String> {
         let vocab = self.model.vocab();
         let prompt = Self::build_chatml_prompt(system_prompt, user_prompt);
-
-        /* add_special=true adds BOS if configured; parse_special=true recognizes ChatML tags. */
         let prompt_tokens: Vec<LlamaToken> = vocab.tokenize(prompt.as_bytes(), true, true);
 
         let max_prompt_len = (MAX_CONTEXT_TOKENS as usize).saturating_sub(max_tokens + 16);
@@ -155,7 +150,6 @@ impl TextEngine for LlamaEngine {
             .decode(&mut batch)
             .map_err(|err| format!("Echec evaluation initiale du prompt : {}", err))?;
 
-        /* Low temperature favors accurate French spelling and faithful summaries. */
         let mut sampler = LlamaSampler::chain_simple([
             LlamaSampler::temp(0.2),
             LlamaSampler::top_p(0.9, 1),
@@ -164,8 +158,11 @@ impl TextEngine for LlamaEngine {
 
         let mut generated_tokens: Vec<LlamaToken> = Vec::with_capacity(max_tokens);
         let mut current_pos: i32 = prompt_tokens.len() as i32;
+        let mut printed_chars: usize = 0;
         let mut stop_generation = false;
         let mut gen_error: Option<String> = None;
+
+        println!("\n[Generation en cours...]");
 
         while generated_tokens.len() < max_tokens && !stop_generation && gen_error.is_none() {
             let next_token = sampler.sample(&context, batch.n_tokens() - 1);
@@ -175,6 +172,21 @@ impl TextEngine for LlamaEngine {
                 stop_generation = true;
             } else {
                 generated_tokens.push(next_token);
+
+                /* Stream newly completed UTF-8 characters every 2 tokens for instant feedback. */
+                if generated_tokens.len() % 2 == 0 {
+                    let partial_bytes = vocab.detokenize(&generated_tokens, true, false);
+                    let partial_lossy = String::from_utf8_lossy(&partial_bytes);
+                    let clean_partial = partial_lossy.trim_end_matches('\u{FFFD}');
+                    let current_chars = clean_partial.chars().count();
+                    if current_chars > printed_chars {
+                        let delta: String = clean_partial.chars().skip(printed_chars).collect();
+                        print!("{}", delta);
+                        let _ = io::stdout().flush();
+                        printed_chars = current_chars;
+                    }
+                }
+
                 batch.clear();
                 if let Err(err) = batch.add(next_token, current_pos, &[0], true) {
                     gen_error = Some(format!("Erreur batch generation : {}", err));
@@ -190,9 +202,16 @@ impl TextEngine for LlamaEngine {
             return Err(err);
         }
 
-        /* remove_special=true strips EOS tokens; unparse_special=false hides control tags. */
         let output_bytes = vocab.detokenize(&generated_tokens, true, false);
-        let text = String::from_utf8_lossy(&output_bytes);
-        Ok(text.trim().to_string())
+        let final_text = String::from_utf8_lossy(&output_bytes);
+        let total_chars = final_text.chars().count();
+        if total_chars > printed_chars {
+            let remaining: String = final_text.chars().skip(printed_chars).collect();
+            print!("{}", remaining);
+            let _ = io::stdout().flush();
+        }
+        println!();
+
+        Ok(final_text.trim().to_string())
     }
 }
